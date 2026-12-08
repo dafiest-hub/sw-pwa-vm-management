@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ListOrdered, WifiOff, Droplets, ArrowUpRight } from 'lucide-react';
+import { ListOrdered, WifiOff, Droplets, ArrowUpRight, Workflow } from 'lucide-react';
 import { getRecommendedRoute } from '../services/recommendationService';
 import { useScopedMachines } from '../hooks/useScopedMachines';
 import { useAuth } from '../context/AuthContext';
@@ -8,6 +8,9 @@ import { DataTable } from '../components/ui/DataTable';
 import { FilterBar, MachineFilter } from '../components/ui/Filters';
 import { Badge, MachineChip, Notice, RefreshButton } from '../components/ui/Primitives';
 import { StatCard } from '../components/common/StatCard';
+import { TrazaInferencia, legible } from '../components/hfis/TrazaInferencia';
+import { FIS } from '../lib/hfis/fis';
+import { Modal } from '../components/ui/Modal';
 
 /**
  * Ruta de atención — el sistema experto difuso de la tesis, aplicado a las
@@ -54,9 +57,14 @@ const PISTAS_CAIDA = [
 const pistaDeCaida = (r) =>
   PISTAS_CAIDA.find(([patron]) => (r.avisos || []).some((a) => patron.test(a)))?.[1] || null;
 
-/** Reglas que dispararon en un dominio, de la más fuerte a la más débil. */
-const Reglas = ({ titulo, reglas }) => {
+/**
+ * Reglas que dispararon en un dominio, de la más fuerte a la más débil. El
+ * consecuente va junto al grado (tesis §5.11): sin él, la barra se lee como
+ * gravedad cuando sólo mide cuánto aplica la regla.
+ */
+const Reglas = ({ titulo, reglas, fis }) => {
   if (!reglas?.length) return null;
+  const consecuente = (idx) => legible(fis.salida.mfs[fis.reglas[idx - 1].consecuente - 1].nombre);
   return (
     <div className="min-w-0">
       <p className="text-[10px] uppercase tracking-wider font-bold text-content-muted mb-1">{titulo}</p>
@@ -64,7 +72,8 @@ const Reglas = ({ titulo, reglas }) => {
         {reglas.slice(0, 4).map(([idx, fuerza, glosa]) => (
           <li key={idx} className="text-[11px] text-slate-300 leading-snug">
             <span className="font-mono text-content-muted">R{idx}</span>{' '}
-            <span className="font-mono text-accent-soft">{Number(fuerza).toFixed(2)}</span> {glosa}
+            <span className="font-mono text-accent-soft">{Number(fuerza).toFixed(2)}</span>{' '}
+            <b className="text-white">→ {consecuente(idx)}</b> · {glosa}
           </li>
         ))}
       </ul>
@@ -81,6 +90,8 @@ export const Recommendations = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [machineId, setMachineId] = useState(null);
+  // Resultado cuya inferencia se muestra en el modal (null = cerrado).
+  const [traza, setTraza] = useState(null);
 
   const machineIds = useMemo(() => scopeFor(machineId), [scopeFor, machineId]);
 
@@ -142,7 +153,7 @@ export const Recommendations = () => {
         accessor: (r) => (
           <div className="flex items-center justify-end gap-2">
             <span className="text-base font-black text-white tabular-nums">{n2(r.prioridad)}</span>
-            <Badge tone={ETIQUETA_TONO[r.etiqueta] || 'neutral'}>{r.etiqueta}</Badge>
+            <Badge tone={ETIQUETA_TONO[r.etiqueta] || 'neutral'}>{legible(r.etiqueta)}</Badge>
           </div>
         ),
       },
@@ -235,11 +246,23 @@ export const Recommendations = () => {
       )}
 
       <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Reglas titulo="Seguridad" reglas={r.explicacion?.seguridad} />
-        <Reglas titulo="Mantenimiento" reglas={r.explicacion?.mantenimiento} />
-        <Reglas titulo="Conectividad" reglas={r.explicacion?.conectividad} />
-        <Reglas titulo="Decisión final" reglas={r.explicacion?.maestro} />
+        <Reglas titulo="Seguridad" reglas={r.explicacion?.seguridad} fis={FIS.seguridad} />
+        <Reglas titulo="Mantenimiento" reglas={r.explicacion?.mantenimiento} fis={FIS.mantenimiento} />
+        <Reglas titulo="Conectividad" reglas={r.explicacion?.conectividad} fis={FIS.conectividad} />
+        <Reglas titulo="Decisión final" reglas={r.explicacion?.maestro} fis={FIS.maestro} />
       </div>
+
+      {/* En un modal y no dentro de la celda: la tabla ya es más ancha que su
+          contenedor y la traza quedaría medio oculta tras el scroll horizontal. */}
+      {r.entradas_fis && (
+        <button
+          type="button"
+          onClick={() => setTraza(r)}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-bold text-accent-soft hover:bg-accent/20"
+        >
+          <Workflow className="w-3.5 h-3.5" /> Ver la inferencia paso a paso
+        </button>
+      )}
 
       {r.machine_id && (
         <Link
@@ -283,7 +306,7 @@ export const Recommendations = () => {
           value={primera ? primera.nombre || primera.id : '—'}
           subtitle={
             primera
-              ? `Prioridad ${n2(primera.prioridad)} · ${primera.etiqueta}`
+              ? `Prioridad ${n2(primera.prioridad)} · ${legible(primera.etiqueta)}`
               : 'Sin máquinas que atender'
           }
           icon={ListOrdered}
@@ -323,6 +346,17 @@ export const Recommendations = () => {
       <p className="text-[11px] text-content-muted leading-relaxed">
         Pulsa una fila para ver por qué esa máquina está en esa posición.
       </p>
+
+      <Modal
+        open={!!traza}
+        onClose={() => setTraza(null)}
+        size="2xl"
+        icon={Workflow}
+        title={traza ? `Inferencia paso a paso · ${traza.nombre || traza.id}` : ''}
+        subtitle={traza ? `Prioridad ${n2(traza.prioridad)} · ${legible(traza.etiqueta)}` : ''}
+      >
+        {traza && <TrazaInferencia r={traza} />}
+      </Modal>
     </div>
   );
 };

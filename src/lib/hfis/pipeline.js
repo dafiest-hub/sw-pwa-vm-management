@@ -62,14 +62,17 @@ export function evaluarMaquina(maquina, fis, { explicar = true } = {}) {
 
   // ---- Inventario (por tanque) ----
   const tanques = maquina.tanques ?? [];
-  const scoresT = tanques.map((t) => {
-    // El FIS se construye con un Dmax; si el tanque declara otro, se reescala
-    // la demanda al universo del FIS para no saturarla.
-    const dmaxFis = fInv.entradas[1].rango[1];
-    const demanda = t.dmax ? t.demanda * (dmaxFis / t.dmax) : t.demanda;
-    const v = evaluar(fInv, [t.nivel, demanda, t.dias_stockout]);
-    return guard(v, `Score_Inv (tanque ${t.tank_number})`, avisos);
-  });
+  // El FIS se construye con un Dmax; si el tanque declara otro, se reescala
+  // la demanda al universo del FIS para no saturarla.
+  const dmaxFis = fInv.entradas[1].rango[1];
+  const xInv = tanques.map((t) => [
+    t.nivel,
+    t.dmax ? t.demanda * (dmaxFis / t.dmax) : t.demanda,
+    t.dias_stockout,
+  ]);
+  const scoresT = xInv.map((x, k) =>
+    guard(evaluar(fInv, x), `Score_Inv (tanque ${tanques[k].tank_number})`, avisos),
+  );
 
   let scoreInv = 0.0;
   let tanqueCritico = null;
@@ -183,6 +186,17 @@ export function evaluarMaquina(maquina, fis, { explicar = true } = {}) {
     // necesita para enlazar a la ficha; el selfcheck los ignora.
     nombre: maquina.nombre ?? '',
     machine_id: maquina.machine_id ?? '',
+    // Vectores EXACTOS que recibio cada FIS (ya reescalados, sin redondear):
+    // la traza de la interfaz se recalcula desde aqui y no desde los scores
+    // publicados, que estan redondeados a 2 decimales.
+    entradas_fis: {
+      inventario: xInv,
+      tank_numbers: tanques.map((t) => t.tank_number),
+      seguridad: xSeg,
+      mantenimiento: xMant,
+      conectividad: xCon,
+      maestro: xMae,
+    },
   };
 }
 

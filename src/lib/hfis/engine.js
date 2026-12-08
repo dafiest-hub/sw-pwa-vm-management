@@ -96,18 +96,27 @@ export function fisDesdeSpec(spec) {
 
 const recortar = (x, [lo, hi]) => Math.min(hi, Math.max(lo, x));
 
-/** Grado de activacion (firing strength) de cada regla. */
-export function fuerzas(fis, x) {
+/**
+ * Fuzzificacion: grado de cada MF de cada entrada, `grados[i][j]` para la
+ * entrada i y su etiqueta j. Es el primer paso de `fuerzas`; se exporta para
+ * que la interfaz muestre la misma cifra que usa el motor, no una recalculada.
+ */
+export function fuzzificar(fis, x) {
   if (x.length !== fis.entradas.length) {
     throw new Error(
       `${fis.nombre}: se esperaban ${fis.entradas.length} entradas, llegaron ${x.length}`,
     );
   }
   // Recorte al universo, igual que MATLAB: satura, no extrapola.
-  const grados = fis.entradas.map((v, i) => {
+  return fis.entradas.map((v, i) => {
     const xi = recortar(Number(x[i]), v.rango);
     return v.mfs.map((mf) => evaluarMF(mf.tipo, xi, mf.params));
   });
+}
+
+/** Grado de activacion (firing strength) de cada regla. */
+export function fuerzas(fis, x) {
+  const grados = fuzzificar(fis, x);
 
   return fis.reglas.map((regla) => {
     const terminos = [];
@@ -143,32 +152,45 @@ function defuzzSugeno(fis, w) {
   return num / den;
 }
 
-/** Implicacion min, agregacion max y centroide sobre el universo muestreado. */
-function defuzzMamdani(fis, w) {
+/**
+ * Conjunto de salida agregado de un Mamdani (implicacion min, agregacion max),
+ * muestreado en los mismos 101 puntos del universo sobre los que se calcula el
+ * centroide: `{ y: [...], mu: [...] }`.
+ */
+export function curvaSalida(fis, w) {
   const [lo, hi] = fis.salida.rango;
   const n = N_MUESTRAS_SALIDA;
   const paso = (hi - lo) / (n - 1);
-
-  let num = 0.0;
-  let den = 0.0;
-  let activa = false;
+  const y = new Array(n);
+  const mu = new Array(n);
   for (let k = 0; k < n; k++) {
-    const y = lo + k * paso;
+    y[k] = lo + k * paso;
     let agg = 0.0;
     for (let i = 0; i < fis.reglas.length; i++) {
       const wi = w[i];
       if (wi <= 0.0) continue;
       const mf = fis.salida.mfs[fis.reglas[i].consecuente - 1];
-      const mu = evaluarMF(mf.tipo, y, mf.params);
-      const val = mu < wi ? mu : wi; // implicacion = min
+      const m = evaluarMF(mf.tipo, y[k], mf.params);
+      const val = m < wi ? m : wi; // implicacion = min
       if (val > agg) agg = val; // agregacion = max
     }
-    if (agg > 0.0) activa = true;
-    // Sin multiplicar por `paso`: se cancela entre numerador y denominador.
-    num += y * agg;
-    den += agg;
+    mu[k] = agg;
   }
-  if (!activa || den <= 0.0) return null;
+  return { y, mu };
+}
+
+/** Centroide sobre el conjunto agregado de `curvaSalida`. */
+function defuzzMamdani(fis, w) {
+  const { y, mu } = curvaSalida(fis, w);
+  let num = 0.0;
+  let den = 0.0;
+  for (let k = 0; k < y.length; k++) {
+    // Sin multiplicar por `paso`: se cancela entre numerador y denominador.
+    num += y[k] * mu[k];
+    den += mu[k];
+  }
+  // `den` es suma de grados >= 0: es 0 exactamente cuando ninguna muestra se activo.
+  if (den <= 0.0) return null;
   return num / den;
 }
 
