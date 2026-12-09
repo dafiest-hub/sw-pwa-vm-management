@@ -1,7 +1,8 @@
 /**
  * Comprobación del port del sistema experto difuso contra el Python original.
  *
- * Es la ÚNICA prueba del repositorio. Cinco secciones:
+ * Es la ÚNICA prueba del repositorio. Seis secciones (F = refinamientos propios
+ * de la PWA, que el Python no tiene):
  *
  *   A. motor + pipeline — las 6 máquinas de `ejemplos.maquinas_ejemplo()`, que
  *      entran ya como grados difusos y no tocan ni una fecha. Verifica las
@@ -393,6 +394,60 @@ function revisarTraza(fis, resultados) {
   return fallos.length;
 }
 
+/**
+ * F. Refinamientos de la PWA que NO están en la tesis ni en el Python
+ * (BITACORA_SISTEMA_DIFUSO.md §4.1). Los bundles de la tesis no traen
+ * `is_resolved` ni tanques agotados con ventas, así que A–E no los cubren y
+ * siguen comparando contra el Python sin cambios.
+ */
+async function revisarRefinamientos(fis) {
+  const bundles = await leerJson('scripts/hfis-bundles.json');
+  const de = (dev) => structuredClone(bundles.find((b) => b.machine.device_id === dev));
+  const hace = (h) => new Date(AHORA.getTime() - h * 3600e3).toISOString();
+  const evaluarUno = (b) => priorizarRed(construirRed([b], AHORA), fis)[0];
+  const fallos = [];
+  const exigir = (cond, texto) => (cond ? null : fallos.push(texto));
+
+  // R1 — alertas resueltas.
+  const base = evaluarUno(de('VM102'));
+  const conTilt = (resuelta, bandera) => {
+    const b = de('VM102');
+    b.alerts = [{ category: 'security', alert_type: 'tilt_detected', created_at: hace(2), is_resolved: resuelta }];
+    b.status.tilt_detected = bandera;
+    return evaluarUno(b);
+  };
+  exigir(conTilt(false, false).prioridad > 90, 'R1: un tilt pendiente debería llevar la máquina a Crítica');
+  exigir(conTilt(true, false).prioridad === base.prioridad, 'R1: un tilt resuelto no debería contar');
+  exigir(conTilt(true, true).prioridad > 90, 'R1: la bandera en vivo debe contar aunque la alerta esté resuelta');
+  const bomba = de('VM101');
+  const mantPendiente = evaluarUno(bomba).score_mant;
+  bomba.alerts = bomba.alerts.map((a) => ({ ...a, is_resolved: true }));
+  exigir(evaluarUno(bomba).score_mant < mantPendiente, 'R1: una alerta de bomba resuelta no debería sumar fallas');
+
+  // R2 — demanda congelada. Tanque de 30 L que vendió 1 L/día 28 días y lleva 35 vacío.
+  const agotado = (ventas, litros = 0) => {
+    const b = de('VM102');
+    b.tanks = [{ ...b.tanks[0], current_liters: litros, low_threshold_liters: 3 }];
+    b.sales = ventas ? Array.from({ length: 28 }, (_, d) => ({ tank_number: 1, liters_purchased: 1, liters_flow_sensor: 1, status: 'success', created_at: hace((35 + d) * 24) })) : [];
+    return evaluarUno(b);
+  };
+  const congelado = agotado(true);
+  exigir(congelado.score_inv === 95 && congelado.demanda_congelada.length === 1, `R2: tanque agotado con historia → Score_Inv 95 (obtenido ${congelado.score_inv})`);
+  exigir(Math.abs(congelado.demanda_congelada[0]?.demanda - 7) < 1e-9, 'R2: la demanda congelada debe ser 7 L/semana');
+  const sinHistoria = agotado(false);
+  exigir(sinHistoria.score_inv === 30 && sinHistoria.demanda_congelada.length === 0, 'R2: sin ventas nunca no hay demanda que congelar');
+  const conProducto = agotado(true, 20);
+  exigir(conProducto.demanda_congelada.length === 0, 'R2: un tanque con producto no se congela');
+
+  if (fallos.length) {
+    console.log(`  ✗ F. refinamientos de la PWA — ${fallos.length} fallo(s)`);
+    for (const f of fallos) console.log(`      ${f}`);
+  } else {
+    console.log('  ✓ F. refinamientos de la PWA — R1 alertas resueltas (4) y R2 demanda congelada (4)');
+  }
+  return fallos.length;
+}
+
 async function main() {
   const fis = await cargarFis();
   console.log('Comprobando el port del H-FIS contra el Python de la tesis (tol 1e-6)\n');
@@ -414,6 +469,8 @@ async function main() {
   fallos += revisarTraza(fis, [...resA, ...resB]);
   console.log('');
   fallos += await revisarTesis(fis, maquinas);
+  console.log('');
+  fallos += await revisarRefinamientos(fis);
 
   if (fallos) {
     console.error(

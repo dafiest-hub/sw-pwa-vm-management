@@ -138,6 +138,29 @@ export function diasAStockout(currentLiters, lowThresholdLiters, demandaSem, p =
 }
 
 /**
+ * ¿El tanque ya no tiene producto útil? Mismo criterio que `diasAStockout`. Lo
+ * usa también `recommendationService` para saber de qué tanques traer historia:
+ * una sola definición, para que servicio y motor no discrepen.
+ */
+export function tanqueAgotado(t, p = PARAMS) {
+  const fondo = p.usarUmbralComoFondo ? Number(t.low_threshold_liters || 0) : 0;
+  return Number(t.current_liters || 0) - fondo <= 0;
+}
+
+/** Instante de la última venta concretada del tanque, o `null` si nunca vendió. */
+export function ultimaVentaExitosa(ventas, tankNumber) {
+  let ultima = null;
+  for (const v of ventas) {
+    if (v.tank_number === undefined || Math.trunc(Number(v.tank_number)) !== tankNumber) continue;
+    const st = nulo(v.status);
+    if (st !== null && st !== 'success') continue;
+    const t = parseTs(v.created_at);
+    if (t !== null && (ultima === null || t > ultima)) ultima = t;
+  }
+  return ultima;
+}
+
+/**
  * Percentil 95 de la demanda semanal histórica -> escala del FIS. Interpolación
  * lineal idéntica a `numpy.percentile(..., method='linear')`.
  *
@@ -166,7 +189,14 @@ export function construirTanques(tanques, ventas, ahora, dmaxPorTanque = null, p
     const cur = Number(t.current_liters || 0);
     const pct = nulo(t.current_percentage);
     const nivel = pct !== null ? Number(pct) : cap ? (100 * cur) / cap : 0;
-    const dem = demandaSemanal(ventas, n, ahora, p);
+    // Refinamiento R2 (no está en la tesis ni en el Python): un tanque agotado
+    // no vende, así que su demanda de los últimos 28 días caería a 0 y el
+    // tanque pasaría por «no se agota nunca». Se congela la demanda de los 28
+    // días previos a su última venta. Para eso el servicio trae esas ventas
+    // aunque sean anteriores a la ventana; las demás funciones las descartan
+    // por fecha. Sin ninguna venta no hay demanda que congelar.
+    const ancla = tanqueAgotado(t, p) ? ultimaVentaExitosa(ventas, n) : null;
+    const dem = demandaSemanal(ventas, n, ancla ?? ahora, p);
     let dmax = dmaxPorTanque ? nulo(dmaxPorTanque[n]) : null;
     if (dmax === null) {
       // shortcut: Dmax = max(1, max(demanda*1.5, capacity)) por falta de histórico.
@@ -182,6 +212,8 @@ export function construirTanques(tanques, ventas, ahora, dmaxPorTanque = null, p
       // El nombre del producto llega por el embed de PostgREST, no como columna
       // plana. Es sólo informativo: no entra a ningún FIS.
       producto: texto(t.product?.name ?? t.product_name ?? ''),
+      // Sólo informativo (la interfaz lo explica); null si no se congeló.
+      demanda_congelada_desde: ancla ? isoUtc(ancla) : null,
     });
   }
   return out;
@@ -200,8 +232,9 @@ export function construirTanques(tanques, ventas, ahora, dmaxPorTanque = null, p
  * 'security_lock'` satura: la máquina se bloqueó sola, la señal más fuerte que
  * existe.
  *
- * Nota: no se filtra por `is_resolved` a propósito — una alerta resuelta dentro
- * de la ventana sigue describiendo una máquina que hay que mirar.
+ * Las alertas resueltas ya llegan filtradas por `construirMaquina` (refinamiento
+ * R1). Las banderas en vivo NO se filtran: si la puerta sigue abierta, resolver
+ * la alerta no la cierra.
  */
 export function severidadEventos(alertas, status, ahora, p = PARAMS, estadoMaquina = '') {
   let sev = 0;
@@ -399,7 +432,11 @@ export function construirMaquina(bundle, ahora = null, dmaxPorTanque = null, p =
   const maq = bundle.machine || {};
   const tanks = bundle.tanks || [];
   const ventas = bundle.sales || [];
-  const alertas = bundle.alerts || [];
+  // Refinamiento R1 (no está en la tesis ni en el Python): una alerta marcada
+  // como resuelta significa que alguien revisó la máquina, así que deja de
+  // contar en seguridad, en mantenimiento y en la pista de caída. `=== true`
+  // a propósito: los bundles de la tesis no traen la columna y no cambian.
+  const alertas = (bundle.alerts || []).filter((a) => a.is_resolved !== true);
   const colecciones = bundle.collections || [];
   const operaciones = bundle.operations || [];
   const status = nulo(bundle.status);

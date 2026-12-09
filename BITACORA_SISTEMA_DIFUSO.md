@@ -122,6 +122,40 @@ traza quedaba medio oculta tras el desplazamiento horizontal.
 `max`: siguen fuera de la vista del operador. Sólo reaparecen dentro del modal,
 que hay que abrir a propósito y que existe para auditar y evaluar el sistema.
 
+### 4.1 Refinamientos de la PWA que no están en la tesis (2026-12-08)
+
+Los pidió el autor después de probar el sistema con su máquina real. Los dos
+cambian la **derivación de entradas** en `dbMapping.js`; los FIS, las reglas y
+la inferencia siguen siendo los de la tesis.
+
+Los bundles de la tesis no traen `is_resolved` ni tanques agotados con ventas,
+así que las secciones A–E siguen comparando contra el Python sin cambios. La
+sección F del selfcheck fija el comportamiento nuevo.
+
+| Id | Antes (tesis y Python) | Ahora | Por qué |
+|---|---|---|---|
+| **R1** | Una alerta cuenta mientras está en su ventana (seguridad 72 h, bomba 7 d, pista de caída 24 h), esté resuelta o no. | Las alertas con `is_resolved = true` se descartan en las tres derivaciones. Las **banderas en vivo** de `machine_status` (`tilt_detected`, `door_open`, `coinbox_tampered`) siguen contando. | Marcarla como resuelta significa que alguien revisó la máquina y la encontró bien. Si la condición física persiste, la telemetría la sigue reportando y cuenta igual. |
+| **R2** | Un tanque agotado deja de vender. A los 28 días su demanda llega a 0 y `DiasStockout` sube al tope de 30, que significa «no se agota nunca». | Si el tanque está agotado (`current_liters − low_threshold_liters ≤ 0`), la demanda se calcula sobre los 28 días **previos a su última venta**: queda congelada en el nivel que tenía antes de acabarse. Si nunca vendió, no hay demanda que congelar y el comportamiento no cambia. | Es la demanda censurada por el desabasto. Antes, un tanque vacío pasaba de Crítica (92.09) a Baja (12.96) justo al cumplir 28 días vacío. |
+
+Archivos tocados:
+
+| Archivo | Cambio |
+|---|---|
+| `src/lib/hfis/dbMapping.js` | `construirMaquina` filtra las alertas resueltas. `construirTanques` ancla la demanda de los tanques agotados en `ultimaVentaExitosa()`. `tanqueAgotado()` se exporta para que el servicio use el mismo criterio. |
+| `src/lib/hfis/pipeline.js` | Extra `demanda_congelada` por tanque. |
+| `src/services/recommendationService.js` | Trae las ventas de los 28 días previos a la última venta de cada tanque agotado, aunque caigan fuera de la ventana normal, y quita duplicados por `id`. |
+| `src/services/salesService.js` | Filtro `tankNumber` en `getSales`, en las ramas Supabase y demo. |
+| `src/pages/Recommendations.jsx` | Explica bajo el inventario qué tanque tiene la demanda congelada y desde cuándo. |
+| `src/services/alertService.js`, `src/pages/Alerts.jsx` | Casilla «Seleccionar las N pendientes de este filtro». La resolución masiva usa un `UPDATE … in (ids)` por cada 100 alertas, en lugar de una petición por alerta. |
+
+Efecto en los escenarios conocidos:
+
+- La red de demostración (§8) da las mismas cifras.
+- El modo demo de la app da la misma ruta.
+- La máquina real VM96E1A4, con su tanque 1 vacío desde el 2026-08-31,
+  pasa de 12.96 (Baja) a **92.09 (Crítica)**: su demanda queda congelada en
+  0.40 L/semana.
+
 ---
 
 ## 5. Fase 3 — Verificación
@@ -136,6 +170,7 @@ corrida final: **todo coincide** (código de salida 0).
 | C. cifras de la tesis | 31 valores publicados en `main.pdf`, recalculados con el motor web | al decimal impreso | ✓ 31/31, más la observación D3 |
 | D. malla densa | Los 5 FIS de producción en 1 779 puntos: todos los quiebres de las MF, puntos medios, fuera de rango (±10 %) y al azar (semilla 2026) | 1e-9 | ✓ **Δ máx = 0** |
 | E. traza de la interfaz | `trazarFis` reproduce cada score publicado y la misma lista de reglas que la explicación del motor | exacta | ✓ 10/10 máquinas |
+| F. refinamientos de la PWA | R1 (alertas resueltas) y R2 (demanda congelada), §4.1 | exacta | ✓ 8/8 comprobaciones |
 
 Además, en el repo de referencia: `pytest` → **155 pruebas superadas**, la
 cifra de la Tabla C.3. Y
@@ -214,6 +249,14 @@ Los goldens A/B se regeneran como indica `.doc/HFIS_RECOMENDACIONES.md` §7.
 - Las cifras de la tesis se compararon al número de decimales con que están
   impresas: la web no puede divergir de ellas en más de media unidad de ese
   decimal.
+- **La web ya no es idéntica al Python en dos casos**: alertas resueltas y
+  tanques agotados con historia de ventas (§4.1, R1 y R2). El Python y la
+  tesis siguen comportándose como antes. Para reproducir una cifra de la tesis
+  con datos que caigan en esos casos, hay que quitar `is_resolved` y usar un
+  tanque con producto.
+- Un tanque agotado conserva su demanda congelada **sin caducidad**. Si un
+  producto se retira a propósito, el tanque seguirá pidiendo recarga hasta
+  que vuelva a tener producto.
 
 ---
 
@@ -230,7 +273,7 @@ columnas; las demás pueden llevar cualquier valor válido.
 | `machine_status` | `machine_id`, `last_keepalive_at`, `stored_cash_balance`, `tilt_detected`, `coinbox_tampered`, `door_open` | DiasSinContacto, Efectivo (÷ 1500), Severidad viva |
 | `machine_tanks` | `machine_id`, `tank_number`, `capacity_liters`, `current_liters` (o `current_percentage`), `low_threshold_liters`, `last_refill_at` | Nivel, DiasStockout, D_max, TIntervencion |
 | `sales` | `machine_id`, `tank_number`, `liters_purchased`, `liters_flow_sensor`, `price_paid`, `status` (`success` · `fail`), `created_at` | Demanda, DiasStockout, ValorDiario, Salud (fallas y discrepancia de caudal) |
-| `system_alerts` | `machine_id`, `category` (`security` · `pump`), `alert_type` (`tilt_detected` · `coinbox_tampered` · `door_open`; cualquiera en `pump`), `created_at` | Severidad (72 h), Salud (7 d), pista de caída (24 h antes del último contacto). `is_resolved` **no** se mira |
+| `system_alerts` | `machine_id`, `category` (`security` · `pump`), `alert_type` (`tilt_detected` · `coinbox_tampered` · `door_open`; cualquiera en `pump`), `created_at` | Severidad (72 h), Salud (7 d), pista de caída (24 h antes del último contacto). Las alertas con `is_resolved = true` no cuentan (R1, §4.1) |
 | `money_collections` | `machine_id`, `status` (`success`), `created_at` | TRecoleccion |
 | `tank_operations` | `machine_id`, `operation_type` (`refill` · `purge`), `created_at` | TIntervencion |
 | `profiles` | `assigned_machine_ids` del usuario que hará la demostración | Sin asignación no ve las máquinas (RLS) |

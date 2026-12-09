@@ -10,11 +10,12 @@ const INCOME_SELECT = '*, machine:machines (id, name, device_id)';
 
 /** Predicado compartido con la rama Supabase, para que el demo no mienta. */
 function matchesFilters(row, filters = {}, { productAware = true } = {}) {
-  const { machineIds, productId, from, to, status } = filters;
+  const { machineIds, productId, from, to, status, tankNumber } = filters;
   // Igual que la rama Supabase: `[]` no deja pasar nada (ver _filters.js).
   if (Array.isArray(machineIds) && !machineIds.includes(row.machine_id)) return false;
   if (productAware && productId && row.product_id !== productId) return false;
   if (status && row.status !== status) return false;
+  if (tankNumber != null && Number(row.tank_number) !== Number(tankNumber)) return false;
   if (from && new Date(row.created_at) < new Date(from)) return false;
   if (to && new Date(row.created_at) > new Date(to)) return false;
   return true;
@@ -33,6 +34,7 @@ export async function getSales(filters = {}) {
       let q = sb.from('sales').select(SALE_SELECT);
       q = applyCommonFilters(q, filters);
       if (filters.status) q = q.eq('status', filters.status);
+      if (filters.tankNumber != null) q = q.eq('tank_number', filters.tankNumber);
       return applyPaging(q.order('created_at', { ascending: false }), filters);
     },
     () => sampleSales.filter((s) => matchesFilters(s, filters)).sort(byDateDesc)

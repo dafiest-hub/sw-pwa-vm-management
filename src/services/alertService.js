@@ -51,17 +51,13 @@ export async function getAlerts(filters = {}) {
  */
 let supportsResolvedBy = true;
 
-export async function resolveAlert(alertId, { resolvedBy } = {}) {
+/**
+ * Marca como resueltas las alertas que deje pasar `filtrar` y devuelve las filas
+ * que de verdad cambiaron: las que la RLS no deja tocar no vuelven, sin error.
+ */
+async function marcarResueltas(filtrar, resolvedBy) {
   const base = { is_resolved: true, resolved_at: new Date().toISOString() };
-
-  if (IS_DEMO()) {
-    const a = sampleSystemAlerts.find((x) => x.id === alertId);
-    if (a) Object.assign(a, base, { resolved_by: resolvedBy || null });
-    return a;
-  }
-
-  const run = (payload) =>
-    supabase.from('system_alerts').update(payload).eq('id', alertId).select().maybeSingle();
+  const run = (payload) => filtrar(supabase.from('system_alerts').update(payload)).select();
 
   const wantsAuthor = supportsResolvedBy && Boolean(resolvedBy);
   let { data, error } = await run(wantsAuthor ? { ...base, resolved_by: resolvedBy } : base);
@@ -79,7 +75,16 @@ export async function resolveAlert(alertId, { resolvedBy } = {}) {
     console.error(`[alerts.resolveAlert] ${error.code || '?'} — ${error.message}`);
     throw error;
   }
-  return data;
+  return data || [];
+}
+
+export async function resolveAlert(alertId, { resolvedBy } = {}) {
+  if (IS_DEMO()) {
+    const a = sampleSystemAlerts.find((x) => x.id === alertId);
+    if (a) Object.assign(a, { is_resolved: true, resolved_at: new Date().toISOString(), resolved_by: resolvedBy || null });
+    return a;
+  }
+  return (await marcarResueltas((q) => q.eq('id', alertId), resolvedBy))[0] ?? null;
 }
 
 export async function reopenAlert(alertId) {
@@ -100,12 +105,32 @@ export async function reopenAlert(alertId) {
   );
 }
 
-export async function resolveAlerts(ids, opts) {
-  const results = await Promise.allSettled(ids.map((id) => resolveAlert(id, opts)));
-  return {
-    ok: results.filter((r) => r.status === 'fulfilled').length,
-    failed: results.filter((r) => r.status === 'rejected').length,
-  };
+/**
+ * Resuelve en lotes de un UPDATE cada uno, no una petición por alerta: con
+ * «seleccionar todas» la selección llega a cientos. 100 ids ≈ 3.7 KB de URL,
+ * holgado frente al límite de PostgREST.
+ */
+const LOTE = 100;
+
+export async function resolveAlerts(ids, { resolvedBy } = {}) {
+  if (IS_DEMO()) {
+    const hechas = await Promise.all(ids.map((id) => resolveAlert(id, { resolvedBy })));
+    const ok = hechas.filter(Boolean).length;
+    return { ok, failed: ids.length - ok };
+  }
+  let ok = 0;
+  let failed = 0;
+  for (let i = 0; i < ids.length; i += LOTE) {
+    const lote = ids.slice(i, i + LOTE);
+    try {
+      const filas = await marcarResueltas((q) => q.in('id', lote), resolvedBy);
+      ok += filas.length;
+      failed += lote.length - filas.length; // la RLS las omitió
+    } catch {
+      failed += lote.length;
+    }
+  }
+  return { ok, failed };
 }
 
 /** Última confirmación de configuración enviada por la máquina. */

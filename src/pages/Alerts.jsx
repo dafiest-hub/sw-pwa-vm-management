@@ -157,7 +157,11 @@ export const Alerts = () => {
       return next;
     });
 
-  const pendingCount = alerts.filter((a) => !a.is_resolved).length;
+  // «Seleccionar todas» = las pendientes que el filtro actual dejó en pantalla.
+  const pendientes = alerts.filter((a) => !a.is_resolved);
+  const pendingCount = pendientes.length;
+  const todasMarcadas = pendingCount > 0 && pendientes.every((a) => selected.has(a.id));
+  const toggleTodas = () => setSelected(todasMarcadas ? new Set() : new Set(pendientes.map((a) => a.id)));
   const activeCount =
     (machineId ? 1 : 0) + (category ? 1 : 0) + (alertType ? 1 : 0) + (resolved !== 'pending' ? 1 : 0);
 
@@ -236,10 +240,32 @@ export const Alerts = () => {
         </div>
       ) : (
         <>
-          <p className="text-xs text-content-muted">
-            {alerts.length} alerta{alerts.length !== 1 && 's'}
-            {pendingCount > 0 && ` · ${pendingCount} pendiente${pendingCount !== 1 ? 's' : ''}`}
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-content-muted">
+              {alerts.length} alerta{alerts.length !== 1 && 's'}
+              {pendingCount > 0 && ` · ${pendingCount} pendiente${pendingCount !== 1 ? 's' : ''}`}
+            </p>
+            {isTechnician && pendingCount > 0 && (
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-content-muted cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={todasMarcadas}
+                  ref={(el) => el && (el.indeterminate = selected.size > 0 && !todasMarcadas)}
+                  onChange={toggleTodas}
+                  className="w-4 h-4 accent-teal-600"
+                />
+                Seleccionar {pendingCount === 1 ? 'la pendiente' : `las ${pendingCount} pendientes`}
+                {activeCount > 0 && ' de este filtro'}
+              </label>
+            )}
+          </div>
+          {/* shortcut: getAlerts trae como mucho 200 filas; si hay más, se
+              resuelven por tandas. Subir a un UPDATE por filtro si estorba. */}
+          {alerts.length >= 200 && (
+            <p className="text-[11px] text-content-muted">
+              Se muestran las 200 alertas más recientes de este filtro; al resolverlas aparecerán las siguientes.
+            </p>
+          )}
 
           <div className="space-y-3">
             {alerts.map((a) => {

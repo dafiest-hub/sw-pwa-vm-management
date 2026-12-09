@@ -3,7 +3,7 @@ import { getMachines, getMachineTanks } from './machineService';
 import { getSales } from './salesService';
 import { getAlerts } from './alertService';
 import { getTankOperations, getMoneyCollections } from './operationService';
-import { construirRed, PARAMS } from '../lib/hfis/dbMapping';
+import { construirRed, PARAMS, tanqueAgotado } from '../lib/hfis/dbMapping';
 import { priorizarRed } from '../lib/hfis/pipeline';
 import { FIS } from '../lib/hfis/fis';
 
@@ -79,6 +79,37 @@ async function leerTodo(fetcher, filtros) {
 }
 
 /**
+ * Ventas de los 28 días previos a la última venta de cada tanque agotado
+ * (refinamiento R2, ver `construirTanques`). Esa ventana puede caer antes de la
+ * ventana normal, así que se lee aparte: una consulta por tanque agotado para
+ * hallar su última venta y una por máquina para la ventana. Sin tanques
+ * agotados no cuesta ninguna petición.
+ */
+async function ventasPreviasAlAgotarse(machines, tanquesPorMaquina) {
+  const porMaquina = await Promise.all(
+    machines.map(async (m, i) => {
+      const agotados = (tanquesPorMaquina[i] || []).filter((t) => tanqueAgotado(t));
+      if (!agotados.length) return [];
+      const ultimas = await Promise.all(
+        agotados.map((t) =>
+          getSales({ machineIds: [m.id], tankNumber: t.tank_number, status: 'success', page: 0, pageSize: 1 })
+        )
+      );
+      // [0]: ambas ramas devuelven de la más reciente a la más antigua.
+      const anclas = ultimas.filter((l) => l.length).map((l) => new Date(l[0].created_at).getTime());
+      if (!anclas.length) return [];
+      return leerTodo(getSales, {
+        machineIds: [m.id],
+        status: 'success',
+        from: new Date(Math.min(...anclas) - PARAMS.ventanaDemandaDias * DIA).toISOString(),
+        to: new Date(Math.max(...anclas)).toISOString(),
+      });
+    })
+  );
+  return porMaquina.flat();
+}
+
+/**
  * @param {{ machineIds: string[] }} opts máquinas visibles para el usuario.
  * @returns {Promise<{ ahora: Date, resultados: object[] }>} red priorizada, de
  *   la más urgente a la menos. La salida operativa es el ORDEN, no la etiqueta.
@@ -114,7 +145,10 @@ export async function getRecommendedRoute({ machineIds } = {}) {
     for (const f of filas) mapa.get(f.machine_id)?.push(f);
     return mapa;
   };
-  const ventasDe = porMaquina(sales);
+  // Las dos lecturas se solapan cuando un tanque se agotó hace menos de 28
+  // días: sin quitar duplicados, esas ventas contarían dos veces en la demanda.
+  const historia = await ventasPreviasAlAgotarse(machines, tanquesPorMaquina);
+  const ventasDe = porMaquina([...new Map([...sales, ...historia].map((v) => [v.id, v])).values()]);
   const alertasDe = porMaquina(alerts);
   const operacionesDe = porMaquina(operations);
   const cortesDe = porMaquina(collections);

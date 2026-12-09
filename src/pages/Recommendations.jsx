@@ -242,6 +242,15 @@ export const Recommendations = () => {
               </Badge>
             ))}
           </div>
+          {/* Sin esto, un tanque vacío sin ventas recientes sale crítico y el
+              técnico no ve de dónde viene la demanda (refinamiento R2). */}
+          {r.demanda_congelada?.map((c) => (
+            <p key={c.tanque} className="mt-1 text-[11px] text-content-muted leading-relaxed">
+              T{c.tanque} está agotado: se mantiene la demanda que tenía en las 4 semanas previas a su
+              última venta ({new Date(c.desde).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' })},{' '}
+              {n2(c.demanda)} L/semana), porque sin producto no puede vender.
+            </p>
+          ))}
         </div>
       )}
 

@@ -186,6 +186,10 @@ export function evaluarMaquina(maquina, fis, { explicar = true } = {}) {
     // necesita para enlazar a la ficha; el selfcheck los ignora.
     nombre: maquina.nombre ?? '',
     machine_id: maquina.machine_id ?? '',
+    // Tanques agotados cuya demanda se congeló (refinamiento R2, dbMapping).
+    demanda_congelada: tanques
+      .filter((t) => t.demanda_congelada_desde)
+      .map((t) => ({ tanque: t.tank_number, desde: t.demanda_congelada_desde, demanda: t.demanda })),
     // Vectores EXACTOS que recibio cada FIS (ya reescalados, sin redondear):
     // la traza de la interfaz se recalcula desde aqui y no desde los scores
     // publicados, que estan redondeados a 2 decimales.
