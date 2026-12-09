@@ -10,6 +10,7 @@ import { Badge, MachineChip, Notice, RefreshButton } from '../components/ui/Prim
 import { StatCard } from '../components/common/StatCard';
 import { TrazaInferencia, legible } from '../components/hfis/TrazaInferencia';
 import { FIS } from '../lib/hfis/fis';
+import { BANDA } from '../lib/hfis/pipeline';
 import { Modal } from '../components/ui/Modal';
 
 /**
@@ -127,7 +128,20 @@ export const Recommendations = () => {
 
   // La posición es el dato principal de la fila y el accessor no conoce el
   // índice, así que se materializa antes de pintar.
-  const rows = useMemo(() => resultados.map((r, i) => ({ ...r, pos: i + 1 })), [resultados]);
+  // Tramo de desempate (tesis §5, `sec:desempate`): la prioridad se cuantiza en
+  // tramos de BANDA puntos y dentro del tramo ordena la cadena de criterios, no
+  // la cifra. Se marca sólo si el tramo lo comparten dos o más máquinas, que es
+  // cuando una cifra mayor puede quedar debajo de una menor.
+  const rows = useMemo(() => {
+    const tramoDe = (r) => Math.floor(r.prioridad / BANDA);
+    const enTramo = {};
+    for (const r of resultados) enTramo[tramoDe(r)] = (enTramo[tramoDe(r)] || 0) + 1;
+    return resultados.map((r, i) => ({
+      ...r,
+      pos: i + 1,
+      tramo: enTramo[tramoDe(r)] > 1 ? [tramoDe(r) * BANDA, (tramoDe(r) + 1) * BANDA] : null,
+    }));
+  }, [resultados]);
 
   const columns = useMemo(
     () => [
@@ -151,9 +165,19 @@ export const Recommendations = () => {
         header: 'Prioridad',
         align: 'right',
         accessor: (r) => (
-          <div className="flex items-center justify-end gap-2">
-            <span className="text-base font-black text-white tabular-nums">{n2(r.prioridad)}</span>
-            <Badge tone={ETIQUETA_TONO[r.etiqueta] || 'neutral'}>{legible(r.etiqueta)}</Badge>
+          <div className="flex flex-col items-end gap-1">
+            <div className="flex items-center justify-end gap-2">
+              <span className="text-base font-black text-white tabular-nums">{n2(r.prioridad)}</span>
+              <Badge tone={ETIQUETA_TONO[r.etiqueta] || 'neutral'}>{legible(r.etiqueta)}</Badge>
+            </div>
+            {r.tramo && (
+              <span
+                className="text-[10px] font-bold uppercase tracking-wider text-accent-soft tabular-nums"
+                title="Comparte tramo de 3 puntos con otras máquinas: entre ellas no decide la cifra sino el riesgo (seguridad, conectividad, mantenimiento e inventario)."
+              >
+                Tramo {r.tramo[0]}–{r.tramo[1]}
+              </span>
+            )}
           </div>
         ),
       },
